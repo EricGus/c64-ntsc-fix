@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>@TITLE@ - NTSC patcher</title>
+<style>
+:root{--bg:#352879;--box:#6c5eb5;--ink:#fff;--soft:#d8d3f5}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 system-ui,sans-serif}
+main{max-width:44rem;margin:0 auto;padding:2rem 1rem}
+h1{font-size:1.6rem;margin:0 0 .3rem}p{margin:.6rem 0}.soft{color:var(--soft)}
+#drop{display:block;border:3px dashed var(--soft);border-radius:8px;padding:2.5rem 1rem;text-align:center;cursor:pointer;margin:1.2rem 0}
+#drop.on,#drop:hover,#drop:focus-within{background:var(--box)}#drop input{position:absolute;opacity:0;width:1px;height:1px}
+.r{border-left:5px solid #9ae29b;background:#0003;padding:.6rem .9rem;margin:.6rem 0;overflow-wrap:anywhere}.r.bad{border-color:#ff9e8f}
+code{font-size:.85em}a{color:#fff}.r a{display:inline-block;margin-top:.4rem;background:#fff;color:#352879;padding:.35rem .9rem;border-radius:5px;text-decoration:none;font-weight:600}
+</style></head><body><main>
+<h1>@TITLE@</h1><p class="soft">Unofficial NTSC patch. Works offline: your file stays on this computer and isn't changed.</p>
+<label id="drop"><b>Drop the original here</b>, or click to choose<br><span class="soft">@INPUTS@</span><input type="file" id="file" multiple></label>
+<div id="out" aria-live="polite"></div>
+</main><script>
+const T=[
+@TABLE@];
+function sha1(d){const n=d.length,w=((n+8>>6)+1)*16,m=new Uint32Array(w);for(let i=0;i<n;i++)m[i>>2]|=d[i]<<24-(i&3)*8;m[n>>2]|=128<<24-(n&3)*8;m[w-1]=n*8;
+ let h=[0x67452301,0xefcdab89,0x98badcfe,0x10325476,0xc3d2e1f0];const W=new Int32Array(80),r=(x,k)=>x<<k|x>>>32-k;
+ for(let j=0;j<w;j+=16){let[a,b,c,e,f]=h;for(let t=0;t<80;t++){W[t]=t<16?m[j+t]:r(W[t-3]^W[t-8]^W[t-14]^W[t-16],1);
+  const k=t<20?(b&c|~b&e)+0x5a827999:t<40?(b^c^e)+0x6ed9eba1:t<60?(b&c|b&e|c&e)+0x8f1bbcdc:(b^c^e)+0xca62c1d6;
+  const x=r(a,5)+f+W[t]+k|0;f=e;e=c;c=r(b,30);b=a;a=x}h=[h[0]+a|0,h[1]+b|0,h[2]+c|0,h[3]+e|0,h[4]+f|0]}
+ return h.map(x=>(x>>>0).toString(16).padStart(8,'0')).join('')}
+function bps(s,p){let i=4,n=0,a=0,b=0;const num=()=>{let d=0,m=1;for(;;){const x=p[i++];d+=(x&127)*m;if(x&128)return d;m*=128;d+=m}},rel=()=>{const v=num();return v&1?-(v>>1):v>>1};
+ num();const o=new Uint8Array(num()),skip=num();i+=skip;while(i<p.length-12){const v=num();let l=(v>>2)+1;switch(v&3){
+  case 0:while(l--){o[n]=s[n];n++}break;case 1:while(l--)o[n++]=p[i++];break;
+  case 2:a+=rel();while(l--)o[n++]=s[a++];break;case 3:b+=rel();while(l--)o[n++]=o[b++]}}return o}
+function fix(s){const h=sha1(s);if(T.some(e=>e.dst===h))return{msg:'This is already the fixed version.'};
+ const e=T.find(e=>e.src===h);if(!e)return{bad:1,msg:'Not the right original. Its SHA-1 is '+h+'. Expected: '+T.map(e=>e.src+' ('+e.name+')').join(', ')+'.'};
+ const o=bps(s,Uint8Array.from(atob(e.data),c=>c.charCodeAt(0)));if(sha1(o)!==e.dst)return{bad:1,msg:'The result failed its check, so there is nothing to save.'};
+ return{msg:'The original matches, and the result has been checked.',name:e.out,data:o}}
+if(typeof document!=='undefined'){const q=i=>document.getElementById(i),z=q('drop');
+ async function go(files){for(const f of files){const r=fix(new Uint8Array(await f.arrayBuffer())),d=document.createElement('div');d.className='r'+(r.bad?' bad':'');
+  const b=document.createElement('b');b.textContent=f.name+': ';d.append(b,r.msg);
+  if(r.data){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([r.data],{type:'application/octet-stream'}));a.download=r.name;a.textContent='Save '+r.name;d.append(document.createElement('br'),a)}q('out').prepend(d)}}
+ q('file').onchange=e=>{go([...e.target.files]).then(()=>e.target.value='')};
+ for(const t of['dragover','dragenter'])addEventListener(t,e=>{e.preventDefault();z.className='on'});addEventListener('dragleave',()=>z.className='');addEventListener('drop',e=>{e.preventDefault();z.className='';go([...e.dataTransfer.files])})}
+</script></body></html>

@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.DS_Store
+# C64 software, snapshots and logs never belong in here
+*.d64
+*.g64
+*.crt
+*.prg
+*.sid
+*.rom
+*.vsf
+*.log
