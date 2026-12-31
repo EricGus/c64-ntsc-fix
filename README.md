@@ -56,6 +56,10 @@ Where the cycles go in a line, and what sprites cost, follows Marko Mäkelä (C=
 - It doesn't remove copy protection. It's meant for freely distributed software and your own.
 - VICE isn't a real C64. Test on real hardware before you call a fix finished.
 
+## Credits
+
+Made by [EricGus](https://github.com/EricGus) (idea, choice of demos, testing on real hardware) and [Claude](https://github.com/claude), an AI by Anthropic (analysis, code and patches).
+
 ## License
 
 MIT, see [LICENSE](LICENSE).
