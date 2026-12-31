@@ -221,8 +221,8 @@ Two separate faults. The SID runs from the system clock, so every note is 3.8% (
 
 - **Pitch:** multiply the 16-bit note table by 985248/1022727 = 0.96335. Slide steps and vibrato depths need it too, or vibrato is off by 8 cents and more. A slide value like `$5500` can mean "at once": leave it. Filter values don't depend on the clock.
 - **Shared speed tables (GoatTracker):** an entry can be a vibrato (scale the depth only), a slide (scale the word) or a tempo pair (leave it). Run the player in `cpu.py` and log which instruction reads each entry.
-- **Speed:** skip every 6th player call: 49.86 a second, 0.5% under PAL. Put it inside the player, because parts often call the player directly instead of through the shared wrapper. A frame counter in the wrapper then still counts frames, and scenes that wait for it aren't affected.
-- **Speed without skipping:** let a CIA timer call the player, latch `$4FB3` (20404 cycles = 50.12 Hz, measured), or `$4FB3` / n for n calls a frame. The calls are then evenly spaced, which skipping can't do. It only suits programs with room for it: the call wanders through the frame, so it collides with raster interrupts unless they may interrupt it (`CLI` at its start) or run as NMIs. Good for title screens and music collections, risky for tight raster effects.
+- **Speed, simple way:** skip every 6th player call: 49.86 a second, 0.5% under PAL. The calls are then unevenly spaced, which some tunes betray: section 51. Put it inside the player, because parts often call the player directly instead of through the shared wrapper. A frame counter in the wrapper then still counts frames, and scenes that wait for it aren't affected.
+- **Speed, better way:** let a CIA timer call the player, latch `$5021` (20514 cycles: exactly five calls in six NTSC frames, so music and movement stay in step). For a tune alone `$4FB3` (20404 cycles = 50.12 Hz, measured) is closer to PAL's speed, or `$4FB3` / n for n calls a frame. The calls are then evenly spaced, which skipping can't do. It only suits programs with room for it: the call wanders through the frame, so it collides with raster interrupts unless they may interrupt it (`CLI` at its start) or run as NMIs. Good for title screens and music collections, and with the shared entry of section 51 also for demo scenes; risky only for effects that need every cycle.
 - **Sound at the right speed can still differ:** hard restart and fast arpeggios count in frames, which are shorter on NTSC. If a tune has weak or missing note starts after correction, compare the frames between gate-off and gate-on with PAL.
 - **Games:** skipping all game logic every 6th frame, music included, brings the whole game back to PAL speed; Metal Warrior 4 does this by its author's own design. Scrolling may look uneven, so ask the user which they prefer.
 - **Which speed for which tune:** faded or cut at a scene change: 1 in 6. With an ending that must fit the scene: work out calls needed / seconds available, usually 1 in 8 or 9. Short jingles and openings timed to the picture: pitch only.
@@ -641,6 +641,7 @@ NTSC has 2561 cycles less per frame, and all of them are missing in the border, 
 | `work` | A job longer than a frame, without `SEI`, that neither runs twice at once nor loses a step |
 | `wrap` | A line counted on past the frame's end, turned into a real NTSC line |
 | `reached` | "Music position reached or passed" instead of "equal" |
+| `even` | Player at PAL speed, evenly spaced, from a timer that shares the interrupt with the raster (section 51) |
 
 - `count` must start as 5, `due` and `busy` as 0, before the first interrupt. A zero-page variable that nobody sets is the kind of fault that shows only on a real machine (section 8).
 - If several parts bring their own tune, all wrappers share **one** counter, at an address no later part overwrites.
@@ -707,3 +708,75 @@ A fix can pass every check for hangs, crashes and torn pictures, and still look 
 **Find it.** `ntsc_check.py` reports "Moves only in every second frame" and "Scene lasts longer than on PAL" (only for code that has the same address on both; moved code isn't compared). `motion.py` measures the picture itself: steps per frame, pixels per second, and lines that look different for a single frame. Run it on PAL and NTSC for every scene where something slides or scrolls. Things that bob up and down give a few single hits on their own; compare with PAL.
 
 **What helps.** Let each step cover the missing distance (twice as far, or 1 and 2 alternating). Draw part of the picture in each frame, so that something always moves. Work ahead: compute steps in a calm stretch and only show them later. Unroll or shorten the copy that costs most. If nothing fits, choose deliberately between slower and coarser, and list it as a known difference instead of leaving it for others to find.
+
+## 51. Music calls must be evenly spaced
+
+**Symptom.** Pitch and speed are right, every call matches PAL, and it still sounds "a little warbly, like through a fan". Leaving out every sixth call spaces the calls 17, 17, 17, 17, 33 ms (PAL: always 20): a flutter ten times a second, heard most in chords and fast arpeggios. A user noticed it in one demo and was content with the same method in several others, so listen, or let the user listen.
+
+**Find it.** `gaps.py` prints the spacing. `ntsc_check.py` reports "Music calls are unevenly spaced". `sidcmp.py` can't see it: it compares what the calls do, not when.
+
+**Fix.** CIA 1 timer B, latch 20513 (`even` in `assets/recipes.asm`): exactly five calls in six frames, so the picture can still rest in every sixth.
+
+- One entry at `$FFFE` for both interrupts. It asks `$D019`; the raster handler sits in a zero-page vector, and every place that changed `$FFFE` changes that one instead.
+- The timer branch acknowledges, does `CLI`, then plays. Raster interrupts may break in, but not between the two halves of a pitch: `PHP / SEI ... PLP` around those two stores.
+- Switch the timer off (`$7F` to `$DC0D`, then read it) before the next part or the loader takes over.
+- **Scenes that watch the beat:** the timer sometimes gives two beats or none within one step of the picture. If events look for an exact beat, count a beat of your own in the picture's steps.
+- Where a chain of row interrupts exists already, it can call the player instead: a fixed number of rows later in each of five frames (19-21 ms).
+
+## 52. The frame that stands still
+
+With 50 steps in 60 frames, every sixth frame repeats the picture. "Do nothing" isn't enough:
+
+- **Multiplexed sprites** must be set up again, or the lower ones vanish for a frame, ten times a second. No single screenshot shows it well.
+- **Double-buffered tables** must not be flipped when nothing new was calculated: that shows the previous step again.
+- **Anything reused lower on the screen** may be changed only after its last use in that frame. A snowman's hat shared two sprites with the lights on his belly, and was set before the last lights were drawn: the hat stood at his feet in 84 of 2430 frames.
+- Interrupt handlers that both move and draw need two paths. Look at each `INC` in them.
+- The same frame is the place to catch up a late step. Pay back at most what is owed, or the scene gets ahead of the music.
+
+## 53. The frame is nearly full: calculate the next step early
+
+In a scene that uses 155 of PAL's 156 units, moving the drawing about didn't help. What did: everything that only calculates (events, physics, the line table) runs right after the previous drawing, not at the start of the step. When the interrupt says "go", only drawing is left. Decorations (falling snow) fill whatever time remains and may leave out steps.
+
+When a patch adds a test in front of a routine, check which registers that routine expects. A raster check that used X destroyed the shape number the drawing took from X: the lower third was wrong in 95% of all frames, and timing measurements looked perfect.
+
+## 54. Effects that leave out steps on purpose
+
+A main loop with "steps since last time" (`dt`) runs at whatever rate it manages: a plasma that takes 1.6 PAL frames is made for that rate. Making up every step on NTSC turns out *faster* than PAL and looks hectic. Count updates per step on both machines, part by part.
+
+**Fix.** Time each pass with a free CIA timer, divide by a PAL frame (19656 cycles) and count it as that many steps. Keep waits for the beam out of the measurement, or they count as work.
+
+**A counter that restarts when it is used drifts.** `if now - last >= 2: last = now` loses the remainder at every late step. A credits scroller fell 24 pixels behind and would have stopped with the text in the wrong place. Use `last = last + 2`.
+
+## 55. More than one copy: note tables and loaders
+
+- A demo written over months can hold several players, each with its own note table. Correct them all, and compare each scene's music with PAL separately.
+- A fast loader may patch itself for NTSC, but only the copy it installs. Copies loaded later, or kept for the restart, stay PAL: the first scenes load, a later one doesn't. `ntsc_check.py` reports "A copy of the disk loader is not ready for NTSC".
+
+## 56. Every frame against PAL
+
+The strongest check there is, once a fix keeps PAL's steps: each NTSC frame must equal some PAL frame. `everyframe.py` takes every displayed frame on both and compares them.
+
+```bash
+scripts/everyframe.py cap c64  ORIGINAL.d64 pal.zip  START FRAME 2000 --after 427
+scripts/everyframe.py cap ntsc FIXED.d64    ntsc.zip START FRAME 2400 --after 449
+scripts/everyframe.py cmp pal.zip ntsc.zip --step 12          # zero-page address of the step counter
+```
+
+It was written after a user reported a shimmering snowman that had passed timing measurements and a look at single pictures. On that disk 0.3% of the frames equaled PAL, after the rework 96%.
+
+- `START` must be the scene's own code: the same address may run earlier in another part (`--after`).
+- If the picture sits a line or two higher on one machine, the tool finds that and corrects for it.
+- Snow drawn over the object: `--ignore` its colors. A dither pattern that can start in two phases on PAL too: a second PAL recording with `--poke`.
+- **PAL isn't perfect.** Before calling a torn row a fault, count how often PAL has it. A scroller was torn in 11% of PAL's frames and in 1% of the fixed version's. Comparing a recording with itself always gives 100% and proves nothing.
+- Effects of section 54 can't be checked this way. Leave them out with `--box` and check that everything around them is equal.
+- Look at the listed frames (`pic`) before trusting the percentage, in both directions.
+
+## 57. When the source is available
+
+One source, two disks: a build switch (`NTSC=1`) with `!if` around the changes. That is less work than one disk for both, leaves PAL's timing untouched, and the author can take it over.
+
+- After every change build PAL as well and compare its checksum with the one from before you started. It must be identical, always.
+- Build the untouched source first. It may already differ from the published disk (other tools, rounding in picture scripts); find out what differs before you change anything.
+- Tables made by scripts (notes, raster lines, speeds) need the switch too.
+- Let the assembler check every memory limit. PAL code is often full to the byte, and an insertion can also be overwritten at run time.
+- Check for private paths in changed build scripts before offering the changes.

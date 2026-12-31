@@ -5,7 +5,7 @@ description: Find and patch the timing problems that stop PAL Commodore 64 softw
 
 # NTSC-fixing C64 software
 
-Distilled from seven finished fixes, from one-screen demos to a three-disk trackmo with 26 scenes. Most fixes were 1–5 bytes; in the last one, about a dozen effects had to be reorganized (`references/patterns.md`, 45). The time went into finding them, proving them, and getting them into memory at the right moment, so this skill is mostly about those three.
+Distilled from eight finished fixes, from one-screen demos to a three-disk trackmo with 26 scenes. Most fixes were 1–5 bytes; in the last one, about a dozen effects had to be reorganized (`references/patterns.md`, 45). The time went into finding them, proving them, and getting them into memory at the right moment, so this skill is mostly about those three.
 
 ## Numbers
 
@@ -53,7 +53,7 @@ The checker doesn't change disks. If the last picture in its report asks for ano
 
 ### 2. Find out how code reaches memory
 
-Is it one file, or a loader streaming parts? Is it packed? Does it generate or copy code at run time? This decides how patches are delivered, so read `references/delivery.md` before writing the first patch for anything that loads while it runs. Check early whether the loader itself handles NTSC; many do.
+Is the source available? Then a build switch beats patching (`references/patterns.md`, 57). Otherwise: is it one file, or a loader streaming parts? Is it packed? Does it generate or copy code at run time? This decides how patches are delivered, so read `references/delivery.md` before writing the first patch for anything that loads while it runs. Check early whether the loader itself handles NTSC; many do.
 
 ### 3. Go through the program in order
 
@@ -98,6 +98,10 @@ Match the symptom with the likely cause:
 | One broken frame every 96 frames or so | Color RAM and buffers changing in different frames when a pause falls between (patterns.md, 37) |
 | Crash or hang in some runs only, or only with another drive | Double interrupt whose `NOP`s are too few, or a tune started by music position before it is loaded: test at several drive speeds (patterns.md, 32) |
 | Letters or other memory in part of the picture after code was moved | A table's address hidden in an immediate (patterns.md, 34) |
+| Music in tune and at the right speed, but warbly, "as if through a fan" | Every sixth call left out: uneven spacing (patterns.md, 51) |
+| Sprites or parts of an object vanish or jump about ten times a second | The frame that stands still doesn't restore what the picture needs (patterns.md, 52) |
+| Effects hectic, or a scroller that slowly falls behind | Steps that PAL leaves out are made up, or a counter that loses remainders (patterns.md, 54) |
+| First scenes load, a later one hangs or brings garbage | A copy of the loader that wasn't prepared for NTSC (patterns.md, 55) |
 | Speech or samples buzz, though the words are clear | Uneven sample spacing: a player that counts lines, with badlines in the wrong half (patterns.md, 23) |
 | Music stumbles now and then, though every call is right | The next interrupt is set after a long music call and its line has begun: one frame lost (patterns.md, 44) |
 | Rows of the picture torn in some frames, registers all right | A second `$D011` write comes just before the badline's fetch (patterns.md, 29) |
@@ -117,10 +121,12 @@ Match the symptom with the likely cause:
 - **Color changes hidden?** `scripts/colors.py` lists the lines where border and background really change, and marks the visible ones. Compare with PAL: a split that the original has too isn't your bug.
 - **As smooth as PAL?** `motion.py` on both machines for each scene that slides or scrolls: same pixels per second, no 0 2 0 2, no lines that flash (patterns.md, 50).
 - **Same step, same picture?** If music and movement keep PAL's pace, compare step N on both machines by script, in every step of critical stretches: pixels should be identical (patterns.md, 47).
+- **Every frame equal to PAL?** `scripts/everyframe.py` takes every displayed frame of a scene on both machines and lists the NTSC frames that equal no PAL frame, torn ones marked. Use it for every scene whose picture is calculated, before the user sees it: timing measurements and single pictures once passed a scene that was wrong in 95% of its frames (patterns.md, 56).
 - **Whole scene, every frame.** Judge differences by where they are, not by how many, and count faults instead of listing typical values: the target is 0. "At most 155 wrong pixels of 48,000" was one visibly broken row, and "mostly on cycle 52" was a torn edge.
 - **Shapes complete?** Put the same moment of every scene from NTSC and PAL next to each other (pick it by load number plus music calls) and compare each object's outline. A TIE fighter without a quarter of its body passed all flicker checks, because it was missing in every frame; the user found it on real hardware.
 - **Slow loading survived?** If parts load while something is on screen, measure request-to-done against the next deadline on both machines. Then build a test version that starts each load 1–4 million cycles late and look at the picture. Real and FPGA drives can be slower than VICE's.
 - **Samples even?** For every speech or drum player, count the cycle distances between the output writes on both machines. PAL's pattern is the target.
+- **Music evenly spaced?** The second line of `gaps.py`. One call in six left out gives 17 and 33 ms instead of 20, and can sound warbly (patterns.md, 51).
 - **No frames lost?** Log the music call through the whole program on both machines and run `gaps.py`. NTSC should have gaps only where PAL has them. This also shows hangs, and it finds flaws that screenshots don't.
 - **Independent of leftovers?** After reordering a scene's work, run it with the worst values the scene before could leave (`FF` in its pointers and counters, by a monitor command at the scene's start). `scripts/zpinit.py` lists pointers used before they are set. One such fault passed every VICE run and crashed on a real C64.
 - **Every way of starting?** From each disk that can boot, not only the one you work on (patterns.md, 28).
@@ -156,7 +162,7 @@ Do this once every scene runs, and keep the disk from before as its own version,
 
 1. **Find every tune and sample.** Parts of a demo often bring their own tune, and even different players. `scripts/tune.py find part.bin` shows each note table, whether it's tuned for the PAL clock, who writes to the SID, and sample timers left at PAL values.
 2. **Correct the pitch in all of them.** Scenes can't depend on it, so there's no reason to skip one.
-3. **Correct the speed where the scene allows it.** Check whether a tune has an ending or a beat that belongs to a moment on screen, and whether any scene reads the player's state or a frame counter. Leave short timed pieces alone.
+3. **Correct the speed where the scene allows it,** from a timer if there is room, so the calls are evenly spaced (patterns.md, 51). Check whether a tune has an ending or a beat that belongs to a moment on screen, and whether any scene reads the player's state or a frame counter. Leave short timed pieces alone.
 4. **Compare with the original player:** `scripts/tune.py compare`. Then look at every scene again, up to its end and through the credits: shorter music calls shift the timing, and in one demo that broke a scene that had worked. Trace the SID over a full run, because a tune that's missing from the list only shows up there. That checks the player alone. Then run `scripts/sidcmp.py` on traces of the whole program: every call must leave the same registers as on PAL, in every scene.
 5. **Let the user listen.** Numbers can't judge this. With several tunes, first make test versions of one (as it was, pitch only, pitch and speed) and ask which sounds right. On a real NTSC machine a user picked pitch and speed.
 
@@ -224,8 +230,9 @@ VICE misses things a real machine shows: disk swaps and drive timing, how it loo
 
 - `scripts/vice.sh` — trace, screenshots, RAM dumps, snapshots. Needs x64sc and zsh; set `VICE=` if it isn't found.
 - `scripts/ntsc_check.py` — runs a program as PAL and as NTSC, compares, and writes a report on what breaks, where and why. Works without Claude. `--disk side2.d64@100` changes disks on the way; `--pal ORIGINAL` checks a finished fix against the untouched original. A second run lists code that ran only on NTSC, often the "too late" branch (`--quick` skips it).
+- `scripts/everyframe.py` — takes every displayed frame of a scene on PAL and NTSC and finds the NTSC frames that equal none of PAL's, or are torn; makes side-by-side pictures.
 - `scripts/scan_pal.py` — finds likely PAL-only code in a RAM dump or `.prg`.
-- `scripts/gaps.py` — lost frames, from a log of the music call. Compare with PAL.
+- `scripts/gaps.py` — lost frames and the spacing of calls, from a log of the music call. Compare with PAL.
 - `scripts/sheet.py` — whole-frame pictures tiled into sheets: overview or many consecutive frames (sheets need ffmpeg).
 - `scripts/timemap.py` — finds the same scene on the other machine, by load number and frames.
 - `scripts/objsize.py` — is an object on black complete? Compares height, pixels and ends with PAL.
@@ -239,7 +246,7 @@ VICE misses things a real machine shows: disk swaps and drive timing, how it loo
 - `scripts/u64.sh` — starts tests on an Ultimate 64, swaps disks, reads RAM and screen.
 - `scripts/u64cap.py` — records an Ultimate 64's picture and sound over the network; finds one-frame glitches, measures notes.
 - `scripts/dis.py`, `scripts/cpu.py` — disassembler and a small 6502 core. The core is handy for unpacking files, testing a relocator, or finding all the data a music player reads.
-- `assets/recipes.asm` — tested routines to copy into a fix: frame interrupt, music at PAL speed, background job, line wrap, music position (needs ACME).
+- `assets/recipes.asm` — tested routines to copy into a fix: frame interrupt, music at PAL speed (simple and evenly spaced), background job, line wrap, music position (needs ACME).
 - `references/patterns.md` — bug patterns and fixes.
 - `references/cases.md` — finished jobs and what each taught. Add an entry after every fix.
 - `tests/check.sh` — run it after changing the skill (`tests/recipes.py` is a part of it).

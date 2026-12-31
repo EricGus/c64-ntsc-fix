@@ -4,7 +4,7 @@ A skill for [Claude Code](https://claude.com/claude-code) that finds and fixes t
 
 It holds a workflow, a catalog of bug patterns with fixes, and small tools for measuring C64 code in the VICE emulator. The tools also work by hand, without Claude.
 
-**Status:** in development. It has been used on seven demos so far; see [references/cases.md](references/cases.md).
+**Status:** in development. It has been used on eight demos so far; see [references/cases.md](references/cases.md).
 
 ## Install
 

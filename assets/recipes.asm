@@ -39,6 +39,43 @@ music	dec count
 	rts
 +	jmp player
 
+; ---- the same speed, but evenly spaced: the player on CIA 1 timer B. One entry for both interrupts, $fffe points here.
+; 20514 cycles are exactly six NTSC frames / 5. Raster interrupts may break into the player.
+; The raster handlers end like "leave_i" and are reached through IVEC; to switch, they change IVEC instead of $fffe.
+IVEC	= $f3				; 2 bytes. Must be set before the first interrupt
+even_on	lda #<20513
+	sta $dc06
+	lda #>20513
+	sta $dc07
+	lda #$82
+	sta $dc0d
+	lda #$11
+	sta $dc0f
+	rts
+even	pha
+	txa
+	pha
+	tya
+	pha
+	lda $d019
+	lsr
+	bcc +
+	jmp (IVEC)			; raster first; the timer comes again right after it
++	lda $dc0d			; acknowledge, then let raster interrupts in
+	cli
+	jsr player
+leave_i	pla
+	tay
+	pla
+	tax
+	pla
+	rti
+even_off
+	lda #$7f			; before loading, or before a part with its own interrupts
+	sta $dc0d
+	lda $dc0d
+	rts
+
 ; ---- a job that may take longer than a frame. Later interrupts break in, add to "due" and go away again.
 ; No SEI anywhere: it would delay the raster interrupts. A step that arrives while the job is ending isn't lost.
 work	inc busy

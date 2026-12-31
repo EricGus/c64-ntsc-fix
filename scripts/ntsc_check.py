@@ -84,9 +84,9 @@ class Vice:
             if save: f.write('trace exec %04x\nignore 1 %x\ncommand 1 "memmapsave \\"%s\\" 1 ; delete 1"\n' % (save[0], save[1] - 1, s.map))
             else: f.write(''.join('trace store %s\n' % a for a in WATCH) + 'trace load 02a6\n')
         s.cycles = int(seconds * MACHINES[model][2])
-        s.p = subprocess.Popen([exe, '-default', '-model', model, '-warp', '-seed', '1', '-jamaction', '2', '-sounddev', 'dummy', '-drive8truedrive', '-autostartprgmode', '1',
+        s.p = subprocess.Popen([os.path.abspath(exe), '-default', '-model', model, '-warp', '-seed', '1', '-jamaction', '2', '-sounddev', 'dummy', '-drive8truedrive', '-autostartprgmode', '1',
             '-moncommands', mon, '-monlog', '-monlogname', s.log, '-monchislines', str(HISTORY), '-binarymonitor', '-binarymonitoraddress',
-            'ip4://127.0.0.1:%d' % port, '-VICIIborders', '1', '-limitcycles', str(s.cycles)] + (['-remotemonitor', '-remotemonitoraddress', 'ip4://127.0.0.1:%d' % s.text] if disks else []) + ['-autostart', prog], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            'ip4://127.0.0.1:%d' % port, '-VICIIborders', '1', '-limitcycles', str(s.cycles)] + (['-remotemonitor', '-remotemonitoraddress', 'ip4://127.0.0.1:%d' % s.text] if disks else []) + ['-autostart', prog], cwd=s.dir, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         s.rid = 0; s.jammed = s.stopped = False
         for _ in range(150):
             try: s.c = socket.create_connection(('127.0.0.1', port), 2); break
@@ -431,7 +431,7 @@ def changed(rep, w, pc):
                for q in rep.nt['win'] if abs(q['clk'] - t) < 6 * rep.nt['hz'])
 
 def check_lines(rep, path, stop):
-    P, Q = rep.pal, rep.nt; L = Q['lines']; ok = collections.defaultdict(set); gone = set()
+    P, Q = rep.pal, rep.nt; L = Q['lines']; ok = collections.defaultdict(set); gone = set(); judged = set()
     # replaced before the beam could have got there, even with 312 lines: not meant as an interrupt (code that rewrites $D011 on every line)
     brief = lambda R, clk, ln, dur: dur < 200 or dur < .9 * R['cpl'] * ((ln - lineof(R, clk)[0]) % 312)
     for clk, pc, by, ln, dur in compares(Q):
@@ -442,9 +442,10 @@ def check_lines(rep, path, stop):
     for clk, pc, by, ln, dur in compares(P):
         if not L <= ln < 312 or pc in ok or brief(P, clk, ln, dur): continue
         w = min((x for x in P['win'] if x['clk'] >= clk), key=lambda x: x['clk'], default=P['win'][-1])
-        if not stop and changed(rep, w, pc): continue
+        if not stop and changed(rep, w, pc): judged.add((pc, by)); continue
+        if rep.fixed and (pc, by) in judged: continue                       # a program that starts over: the same code was fine the first time
         past = any(t > clk + P['hz'] for t, _ in path[-20:-10])             # NTSC got well past this without it: maybe on purpose
-        if past and rep.fixed: gone.add(ln); continue
+        if past and rep.fixed: gone.add(ln); judged.add((pc, by)); continue
         rep.add(0 if stop and not past else 2, 'line', pc, 'Raster interrupt on line %d' % ln, ('The NTSC run went on without setting this one. That is fine if the program has its own way for NTSC. If not, something is skipped here: NTSC has only lines 0-%d.' if past else 'Seen in the PAL run only; the NTSC run did not get here. NTSC has only lines 0-%d, so this interrupt would never come.') % (L - 1),
             'If the work is not tied to a place on the screen, use a line both machines have: 250 or so, or 14-40 (hidden on NTSC). Remember to clear bit 7 of $D011.', clk / P['hz'], context(P, clk, pc))
     if gone: rep.good.append('The original uses interrupts on lines NTSC does not have (%s). The fixed version runs on without them.' % (', '.join(map(str, sorted(gone))) if len(gone) < 7 else '%d of them, %d-%d' % (len(gone), min(gone), max(gone))))
@@ -698,7 +699,7 @@ def check_music(rep, stop):
         p, q = r['c64'][0], r[Q['model']][0]
         if q / p > 1.1 and q > 55:
             used.append(k[0]); rep.add(1, 'speed', k[0], 'Music plays %d%% too fast' % round(100 * (q / p - 1)), 'The player is called %.0f times a second on PAL and %.0f on NTSC.' % (p, q),
-                'Simplest: on NTSC skip every sixth call of the player. Where nothing else needs exact raster timing, a CIA timer of $4FB3 on NTSC gives an even 50 Hz.', r[Q['model']][1] / Q['hz'])
+                'Best: call the player from a CIA timer, latch $5021 on NTSC, which gives five evenly spaced calls in six frames. Simpler: skip every sixth call, but that can sound warbly.', r[Q['model']][1] / Q['hz'])
 
 def picture(w, mx=32, my=36):
     d = zlib.decompress(w['shot']); n = struct.unpack_from('<I', d)[0]; W, H, ox, oy, iw, ih = struct.unpack_from('<6H', d, 4); px = d[4 + n + 4 - 0:] if False else d[len(d) - W * H:]
@@ -842,6 +843,56 @@ def check_bursts(rep):
         rep.add(2, 'burst %d' % (t / Q['hz']), None, 'Loses about %d frames at %.0f seconds' % (n, t / Q['hz']), 'The music player is called %d times a second, but only %d times in this second. PAL has no such gap here, so the music stumbles, and probably the picture too.' % (mq, mq - n),
             'Probably a change between two scenes. Look for an interrupt on line 0 or 1 that is set after long work (moving it to 14-20 is often enough), and for interrupts switched off too long.', b[i - 1] / Q['hz'])
 
+def check_flutter(rep):
+    """the player is called 50 times a second, but by leaving out every sixth frame: 17, 17, 17, 17, 33 ms. That can be heard as a flutter"""
+    P, Q = rep.pal, rep.nt; a, b = music_calls(P), music_calls(Q)
+    def uneven(C, R, u):
+        """stretches of 5 seconds from time u on, with 45-53 calls a second of which 8-30 % come after a double wait, spread evenly"""
+        fr = R['lines'] * R['cpl']; out = []
+        g = [((y - x) / fr, x) for x, y in zip(C, C[1:])]; t = [x for _, x in g]; c = 0
+        while c < R['end']:
+            L = [d for d, _ in g[bisect.bisect_left(t, c):bisect.bisect_left(t, c + 5 * R['hz'])]]; two = [i for i, d in enumerate(L) if 1.6 < d < 2.4]
+            if 225 <= len(L) <= 265 and .08 * len(L) < len(two) < .3 * len(L) and sum(.8 < d < 1.2 for d in L) > .65 * len(L) and max(y - x for x, y in zip(two, two[1:])) <= 12: out.append(c)
+            c += 5 * R['hz']
+        return out
+    bad = uneven(b, Q, 0)
+    if len(bad) < 2 or len(uneven(a, P, 0)) > .3 * len(bad): return
+    rep.add(2, 'flutter', None, 'Music calls are unevenly spaced', 'The speed of the music is right, but the player is left out in every sixth frame: its calls come after 17, 17, 17, 17 and then 33 milliseconds, on PAL always after 20. Chords and fast arpeggios can sound warbly, as if heard through a fan. This was seen in %d stretches of 5 seconds.' % len(bad),
+        'Listen first: many tunes sound fine this way. Otherwise call the player from a CIA timer, 20514 cycles (latch $5021): exactly five calls in six NTSC frames, 20 ms apart. Raster interrupts must be able to break into it, but not between the two halves of a pitch.', bad[0] / Q['hz'])
+
+def check_loader(rep):
+    """fast loaders patch their transfer loop for NTSC, but often only the copy they install. Other copies in the program stay PAL"""
+    P, Q = rep.pal, rep.nt; ops = (0x0d, 0x2d, 0x4d, 0x6d); N0 = 20; found = {}; done = {}; fine = set()
+    alike = lambda x, y: sum(p != q for p, q in zip(x, y)) <= 14            # the other accesses close by are changed too
+    def ran(R):
+        """accesses in PAL's form that really ran: (clock, address, surroundings). An installer's own image never runs"""
+        for w in R['win']:
+            L = [pc for pc, b in w['code'].items() if b[0] in ops and b[1:] == b'\x00\xdd' and pc >= N0]
+            if L:
+                m = zlib.decompress(w['ram'])
+                for pc in L:
+                    if m[pc:pc + 3] == w['code'][pc]: yield w['clk'], pc, m[pc - N0:pc + 3 + N0]
+    pal = list(ran(P))
+    if not pal: return
+    nt = [(w['clk'], zlib.decompress(w['ram'])) for w in Q['win']]
+    ready = lambda m, pc, v: m[pc:pc + 3] != v[N0:N0 + 3] and m[pc + 2] in (0xdc, 0xdd) and alike(m[pc - N0:pc + 3 + N0], v)
+    for v, pc in {(v, pc) for _, pc, v in pal}:                             # which of PAL's places have another access on NTSC?
+        t = next((t for t, m in nt if ready(m, pc, v)), None)
+        if t is not None: done[v] = (pc, t)
+    if not done: return                                                     # this loader changes nothing for NTSC: nothing to compare with
+    match = lambda v: next((done[x] for x in done if x[N0] == v[N0] and sum(p != q for p, q in zip(x, v)) <= 10), None)   # the code holds its own addresses
+    for clk, pc, v in ran(Q):
+        d = match(v)
+        if d and (pc != d[0] or clk > d[1]): found.setdefault(pc >> 8, (clk, pc, d[0], Q))
+    for clk, pc, v in pal:                                                  # what NTSC didn't get to
+        if any(t > clk + P['hz'] for t, _ in rep.path[-20:-10]): fine.add(pc >> 8)   # it went on past this: the program has its own way
+        if pc >> 8 in fine: continue                                        # (also when it starts over)
+        d = match(v)
+        if d and pc != d[0] and pc >> 8 not in found and not any(ready(m, pc, v) for _, m in nt): found[pc >> 8] = (clk, pc, d[0], P)
+    for page, (clk, o, k, R) in sorted(found.items(), key=lambda x: x[1][0]):
+        rep.add(1, 'loader', o, 'A copy of the disk loader is not ready for NTSC', 'The loader changes its accesses to $DD00 on NTSC (at %s, for example), because the processor there is 3.8%% faster and the drive is not. Another copy of the same code, here, still has the PAL form%s. Loading with it gives wrong bytes or hangs.' % (rep.name(k), '' if R is Q else ' (seen in the PAL run; NTSC did not get here)'),
+            'Make the same changes in every copy: in the ones loaded from disk, and in one kept for a restart of the program. Bitfire has five places per copy, marked bitfire_ntsc0 to bitfire_ntsc3 and ntsc3_op.', clk / R['hz'], context(R, clk, o))
+
 def spans(R):
     """stretches in which one instruction ran in a steady rhythm: {(pc, bytes): [(first clock, last clock, commonest gap in frames, times)]}"""
     fr = R['lines'] * R['cpl']; by = collections.defaultdict(list); out = {}
@@ -968,7 +1019,7 @@ def check_idle(rep, a):
 def examine(P, Q, labels, fixed=False):
     rep = Report(P, Q, labels); rep.fixed = fixed; a, b, path = align(P, Q); rep.path = path; stop = check_progress(rep, a, b, path)
     check_lines(rep, path, stop); check_waits(rep, stop); check_timers(rep, stop); check_line_loops(rep, stop); check_steady(rep); check_frames(rep)
-    check_music(rep, stop); check_blank(rep, path, stop); check_sprites(rep); check_pointers(rep); check_vector(rep); check_drift(rep); check_bursts(rep); check_pace(rep); check_late(rep); check_badlines(rep); check_slide(rep); check_detect(rep); check_idle(rep, a)
+    check_music(rep, stop); check_blank(rep, path, stop); check_sprites(rep); check_pointers(rep); check_vector(rep); check_drift(rep); check_bursts(rep); check_flutter(rep); check_loader(rep); check_pace(rep); check_late(rep); check_badlines(rep); check_slide(rep); check_detect(rep); check_idle(rep, a)
     rep.stop = stop
     rep.sort()
     return rep

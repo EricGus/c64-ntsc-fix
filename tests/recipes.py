@@ -32,4 +32,12 @@ for seed in range(20):
         c.step(); deep=max(deep,m[0xfa])
         if c.pc==0x400 and m[0xf1]: deep=99                      # back in the main program with a step left over
     if m[0xfb]!=200 or deep!=1 or m[0xf1] or m[0xf2]: bad.append('work, seed %d: %d jobs, depth %d, left %d'%(seed,m[0xfb],deep,m[0xf1])); break
+# the shared interrupt entry: the timer calls the player and allows interrupts, the raster goes through IVEC; registers survive
+for d019 in (0,0x81):
+    m,c=new(); m[0xd019]=d019; m[S['IVEC']]=0; m[S['IVEC']+1]=5; m[0x500:0x505]=bytes((0xe6,0xfc,0x4c,S['leave_i']&255,S['leave_i']>>8)); c.a,c.x,c.y=1,2,3
+    c.push(3); c.push(0); c.push(0x24); c.i=1; c.pc=S['even']; seen=1
+    while c.pc!=0x300:
+        if c.pc==S['player']: seen=c.i
+        c.step()
+    if (c.a,c.x,c.y,m[0xf8],m[0xfc],seen)!=((1,2,3,1,0,0) if not d019 else (1,2,3,0,1,1)): bad.append('even %02x'%d019)
 import shutil; shutil.rmtree(T); print(bad or 'recipes ok'); sys.exit(bool(bad))

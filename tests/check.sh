@@ -144,6 +144,41 @@ def run(speech):
     return dict(ev=sorted(ev))
 if n.music_calls(run(True))!=n.music_calls(run(False)): print('speech'); sys.exit(1)
 P
+# uneven music calls, and a second copy of the loader that stayed PAL (twice: only one is prepared, then both)
+python3 -B - <<'P' || fail "ntsc_check.py: flutter, loader"
+import sys,zlib; sys.path.insert(0,'scripts'); import ntsc_check as n
+def mach(k,times): hz=(985248,1022727)[k]; return dict(ev=[(int(t),0,0,0x1000,b'\x8d\x04\xd4',0xd404,0,0) for t in times],win=[],end=60*hz,hz=hz,lines=(312,263)[k],cpl=(63,65)[k],phase=0)
+def flutter(times): r=n.Report(mach(0,[i*19656 for i in range(3000)]),mach(1,times),([],[])); r.path=[]; n.check_flutter(r); return len(r.items)
+if flutter([i*17095 for i in range(3500) if i%6])!=1 or flutter([i*20514 for i in range(2900)]) or flutter([i*17095 for i in range(3500)]): print('flutter'); sys.exit(1)
+body=bytes(range(1,31)); P=body+b'\x0d\0\xdd'+body; N=body+b'\x1d\xc9\xdc'+body
+def run(k,A,B):
+    W=[]
+    for t,(at,x) in enumerate(((0x200,A),(0x3c00,B))):
+        m=bytearray(65536); m[0x200:0x200+63]=A; m[at:at+63]=x; W.append(dict(clk=(t+1)*10**6,ram=zlib.compress(bytes(m)),code={at+30:x[30:33]}))
+    d=mach(k,[]); d['win']=W; return d
+def loader(A,B): r=n.Report(run(0,P,P),run(1,A,B),([],[])); r.path=[]; n.check_loader(r); return [i['pc'] for i in r.items.values()]
+if loader(N,P)!=[0x3c1e] or loader(N,N) or loader(P,P): print('loader',loader(N,P),loader(N,N),loader(P,P)); sys.exit(1)
+P
+# every frame against PAL: ten steps of a moving bar, five in six frames; one NTSC frame wrong, one torn
+T=$(mktemp -d); python3 -B - $T <<'P'
+import sys,zipfile,json
+def pic(s,s2=None): return b''.join(bytes(1 if (y//4+x+3*(s if y<20 or s2 is None else s2))%16<5 else 0 for x in range(64)) for y in range(40))
+def film(f,L):
+    with zipfile.ZipFile(f,'w') as z:
+        for i,(s,p) in enumerate(L): z.writestr('%05d'%i,p+bytes((0,s))+bytes(254))
+        z.writestr('meta',json.dumps(dict(w=64,h=40)))
+q=[(i*5//6,pic(i*5//6)) for i in range(24)]; film(sys.argv[1]+'/p',[(s,pic(s)) for s in range(20)]); film(sys.argv[1]+'/ok',q)
+q[9]=(q[9][0],bytes(2560)); q[15]=(q[15][0],pic(12,13)); film(sys.argv[1]+'/bad',q)
+P
+python3 -B scripts/everyframe.py cmp $T/p $T/ok --step 1 --window 2 | grep -q '24 equal (100.0%), 0 different' || fail "everyframe.py: good film"
+O=$(python3 -B scripts/everyframe.py cmp $T/p $T/bad --step 1 --window 2); [[ $O = *'22 equal'*'2 different, 1 of them torn'*'frame     9 '* && $O = *'TORN at 20'* ]] || fail "everyframe.py: bad film: $O"
+python3 -B scripts/everyframe.py pic $T/p $T/bad $T/a.png 9 15 --step 1 >/dev/null && [[ $(head -c 4 $T/a.png | xxd -p) = 89504e47 ]] || fail "everyframe.py pic"
+# spacing of calls
+python3 - $T <<'P'
+import sys
+for f,L in (('skip',[i*17095 for i in range(600) if i%6]),('even',[i*20514 for i in range(500)])): open(sys.argv[1]+'/'+f,'w').write(''.join('.C:1000  EA          NOP            - A:00 X:00 Y:00 SP:ff ..-..IZC %d\n'%t for t in L))
+P
+O=$(python3 -B scripts/gaps.py 1000 $T/skip $T/even); [[ $O = *'17: 400, 33: 99'*'evenly spaced'*'20: 499 '*'100%'* ]] || fail "gaps.py: $O"; rm -rf $T
 # movement: scenes that run at another pace, late interrupts, steps and flashes in pictures
 python3 -B - <<'P' || fail "ntsc_check.py pace/late, motion.py"
 import sys; sys.path.insert(0,'scripts'); import ntsc_check as n, motion as m
