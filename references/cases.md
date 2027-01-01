@@ -10,7 +10,7 @@ One entry per finished job. Read this for a job that resembles the new one. Add 
 | Midnight Splashdown (@chrzx74) | single packed PRG, demo and typing mode | patcher added behind the unpacker | effects only: jingles retuned and slowed; NTSC only | VICE |
 | Edge of Disgrace (Booze Design) | trackmo, 3 disks, 26 scenes | parts unpacked, patched and repacked on the disk | pitch and speed, 16-tune player included; NTSC only | VICE; real NTSC C64, all three disks in one go |
 | Robot Brothers | one file, two talking heads with speech | patched in memory after unpacking | pitch and speed; PAL unchanged in the same file | VICE; confirmed by the user |
-| Seasons Greetings from A Commodore (majdnemkocka) | trackmo, 1 disk, 10 scenes, starts over | in the source, by a build switch: two disks, PAL unchanged | pitch and speed, evenly spaced except in the opening; several players and note tables | VICE; most scenes on a real NTSC C64, complete disk approved by the user |
+| Seasons Greetings from A Commodore (majdnemkocka) | trackmo, 1 disk, 10 scenes, starts over | in the source, by a build switch: two disks, PAL unchanged | pitch and speed, evenly spaced except in the opening; several players and note tables | VICE; whole demo confirmed on a real NTSC C64 |
 | Connection, 8580 version | single packed PRG, one screen | patcher added behind the unpacker | pitch and speed; still runs on PAL | VICE, real C64 |
 
 ## What each one taught
