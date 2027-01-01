@@ -5,7 +5,7 @@ description: Find and patch the timing problems that stop PAL Commodore 64 softw
 
 # NTSC-fixing C64 software
 
-Distilled from eight finished fixes, from one-screen demos to a three-disk trackmo with 26 scenes. Most fixes were 1–5 bytes; in the last one, about a dozen effects had to be reorganized (`references/patterns.md`, 45). The time went into finding them, proving them, and getting them into memory at the right moment, so this skill is mostly about those three.
+Distilled from eight finished fixes, from one-screen demos to a three-disk trackmo with 26 scenes, and from a cartridge game at the release-candidate stage. Most fixes were 1–5 bytes; in the last one, about a dozen effects had to be reorganized (`references/patterns.md`, 45). The time went into finding them, proving them, and getting them into memory at the right moment, so this skill is mostly about those three.
 
 ## Numbers
 
@@ -42,10 +42,12 @@ scripts/vice.sh shots c64 DEMO.d64 pal 20000 25000 30000 ...   # thousands of cy
 Then let the checker take a first look. It takes a minute or two and often names the first few faults with their addresses:
 
 ```bash
-python3 scripts/ntsc_check.py DEMO.d64 --seconds 300 --out report.html     # --press SPACE@12 if it waits for a key
+python3 scripts/ntsc_check.py DEMO.d64 --seconds 300 --out report.html     # --press SPACE@12,FIRE@20 if it waits for somebody
 ```
 
 It stops being useful where the NTSC run stops: what comes after that is judged from the PAL run alone, so run it again after each hang you fix. It judges only code that ran, and can't see whether a picture is right. Run it on the finished version too: on a demo we had called finished, it found a scene with closed side borders that everyone had missed.
+
+Games show nothing until somebody plays. Use `--press` with a list of keys and joystick moves, and check in the report's pictures that the game was really reached: a title screen alone gives a clean report. The checker names presses that changed little or nothing.
 
 The checker doesn't change disks. If the last picture in its report asks for another disk, the rest wasn't checked (`references/patterns.md`, 28).
 
@@ -53,7 +55,7 @@ The checker doesn't change disks. If the last picture in its report asks for ano
 
 ### 2. Find out how code reaches memory
 
-Is the source available? Then a build switch beats patching (`references/patterns.md`, 57). Otherwise: is it one file, or a loader streaming parts? Is it packed? Does it generate or copy code at run time? This decides how patches are delivered, so read `references/delivery.md` before writing the first patch for anything that loads while it runs. Check early whether the loader itself handles NTSC; many do.
+Is the source available? Then a build switch beats patching (`references/patterns.md`, 57). Otherwise: is it one file, or a loader streaming parts? Is it packed? Does it generate or copy code at run time? This decides how patches are delivered, so read `references/delivery.md` before writing the first patch for anything that loads while it runs, or for a cartridge. Check early whether the loader itself handles NTSC; many do.
 
 ### 3. Go through the program in order
 
@@ -110,6 +112,9 @@ Match the symptom with the likely cause:
 | Speech rough, cut short or partly repeated | Sample timer of two PAL lines, and a PAL frame's worth of samples (patterns.md, 48) |
 | Object looks cut off or too small, in every frame | A row of sprites left out: `scripts/objsize.py` (patterns.md, 43) |
 | Works on every second frame | Table indexed by raster line, relying on even or odd lines |
+| Game plays 20% too fast, gravity and enemies included | One step per frame, 60 instead of 50 (patterns.md, 58) |
+| Torn or shaking strip low in the picture after the game was slowed to 50 steps | The step starts as soon as the frame counter moves, before the picture is finished (patterns.md, 58) |
+| A stray sprite on the next screen, only now and then | Sprites switched off while the old screen's interrupt could still run (patterns.md, 59) |
 
 `references/patterns.md` has the code shape, the fix and the traps for each, plus same-size replacements that waste an exact number of cycles. Read it when starting on fixes.
 
@@ -121,7 +126,7 @@ Match the symptom with the likely cause:
 - **Color changes hidden?** `scripts/colors.py` lists the lines where border and background really change, and marks the visible ones. Compare with PAL: a split that the original has too isn't your bug.
 - **As smooth as PAL?** `motion.py` on both machines for each scene that slides or scrolls: same pixels per second, no 0 2 0 2, no lines that flash (patterns.md, 50).
 - **Same step, same picture?** If music and movement keep PAL's pace, compare step N on both machines by script, in every step of critical stretches: pixels should be identical (patterns.md, 47).
-- **Every frame equal to PAL?** `scripts/everyframe.py` takes every displayed frame of a scene on both machines and lists the NTSC frames that equal no PAL frame, torn ones marked. Use it for every scene whose picture is calculated, before the user sees it: timing measurements and single pictures once passed a scene that was wrong in 95% of its frames (patterns.md, 56).
+- **Every frame equal to PAL?** `scripts/everyframe.py` takes every displayed frame of a scene on both machines and lists the NTSC frames that equal no PAL frame, torn ones marked. Use it for every scene whose picture is calculated, before the user sees it: timing measurements and single pictures once passed a scene that was wrong in 95% of its frames (patterns.md, 56). In a game that means every screen, not only the levels: title, map, level card, game over. `--press` gets there.
 - **Whole scene, every frame.** Judge differences by where they are, not by how many, and count faults instead of listing typical values: the target is 0. "At most 155 wrong pixels of 48,000" was one visibly broken row, and "mostly on cycle 52" was a torn edge.
 - **Shapes complete?** Put the same moment of every scene from NTSC and PAL next to each other (pick it by load number plus music calls) and compare each object's outline. A TIE fighter without a quarter of its body passed all flicker checks, because it was missing in every frame; the user found it on real hardware.
 - **Slow loading survived?** If parts load while something is on screen, measure request-to-done against the next deadline on both machines. Then build a test version that starts each load 1–4 million cycles late and look at the picture. Real and FPGA drives can be slower than VICE's.
@@ -129,6 +134,7 @@ Match the symptom with the likely cause:
 - **Music evenly spaced?** The second line of `gaps.py`. One call in six left out gives 17 and 33 ms instead of 20, and can sound warbly (patterns.md, 51).
 - **No frames lost?** Log the music call through the whole program on both machines and run `gaps.py`. NTSC should have gaps only where PAL has them. This also shows hangs, and it finds flaws that screenshots don't.
 - **Independent of leftovers?** After reordering a scene's work, run it with the worst values the scene before could leave (`FF` in its pointers and counters, by a monitor command at the scene's start). `scripts/zpinit.py` lists pointers used before they are set. One such fault passed every VICE run and crashed on a real C64.
+- **Every moment of pressing?** Where a press leaves a screen, try it at 20 or more different moments within a frame; some faults need an unlucky one (patterns.md, 59).
 - **Every way of starting?** From each disk that can boot, not only the one you work on (patterns.md, 28).
 - **Nothing else broken?** Run from the start through all the earlier scenes. A patch or helper can occupy memory another scene uses.
 
@@ -196,7 +202,7 @@ When the fix is accepted, offer to update this skill: a general lesson into `pat
 - Runs are independent: do several times or models in parallel (6–8 at once on a 10-core machine). A 370-million-cycle run took about 40 s.
 - Avoid rapid series of runs that last only a few seconds, above all from snapshots: VICE itself crashed that way and put crash dialogs on the user's screen. Longer runs from the start, with tracing that begins at a rarely executed address, give the same data.
 - For long programs take snapshots every 10 million cycles once (`vice.sh snaps`); `sheet.py` and `SNAP=` then start near the spot. Take them again after every change to the disk.
-- Programs that wait for a key read from `$DC01`: the KERNAL's keyboard buffer doesn't help. Build a test version with the read replaced (`JSR getkey` → `LDA #code / NOP`), and run the final file once with the key forced in the monitor (`trace exec ADDR`, `command 1 "r a=04"`).
+- Programs that wait for a key read from `$DC01`: the KERNAL's keyboard buffer doesn't help. `--press` in `ntsc_check.py` and `everyframe.py` changes what the program reads from the port, keys and joystick alike. VICE's own way to set a joystick from the monitor did nothing with the default settings. Otherwise build a test version with the read replaced (`JSR getkey` → `LDA #code / NOP`), and run the final file once with the key forced in the monitor (`trace exec ADDR`, `command 1 "r a=04"`).
 - Two disks: also test a live swap in one uninterrupted run. In a `-moncommands` file, `command N "detach 8"` and later `command M "attach \"/full/path\" 8"` on music-call traces with `ignore` do it. Check too whether disk 2 has its own start file.
 - Two disks, for quick work: take a snapshot at the "flip disk" screen, then continue from it with `SNAP=... vice.sh ... DISK2`. Restoring a snapshot with the wrong disk gives black pictures, not an error.
 - `WARNING: VICE ended early` means a run was killed or timed out. Repeat it; a cut-off log looks like a hang.
@@ -229,8 +235,8 @@ VICE misses things a real machine shows: disk swaps and drive timing, how it loo
 ## Bundled files
 
 - `scripts/vice.sh` — trace, screenshots, RAM dumps, snapshots. Needs x64sc and zsh; set `VICE=` if it isn't found.
-- `scripts/ntsc_check.py` — runs a program as PAL and as NTSC, compares, and writes a report on what breaks, where and why. Works without Claude. `--disk side2.d64@100` changes disks on the way; `--pal ORIGINAL` checks a finished fix against the untouched original. A second run lists code that ran only on NTSC, often the "too late" branch (`--quick` skips it).
-- `scripts/everyframe.py` — takes every displayed frame of a scene on PAL and NTSC and finds the NTSC frames that equal none of PAL's, or are torn; makes side-by-side pictures.
+- `scripts/ntsc_check.py` — runs a program as PAL and as NTSC, compares, and writes a report on what breaks, where and why. Works without Claude. `--disk side2.d64@100` changes disks on the way; `--pal ORIGINAL` checks a finished fix against the untouched original. A second run lists code that ran only on NTSC, often the "too late" branch (`--quick` skips it). Also reports games that take their steps too fast.
+- `scripts/everyframe.py` — takes every displayed frame of a scene on PAL and NTSC and finds the NTSC frames that equal none of PAL's, or are torn; makes side-by-side pictures. `--press` plays up to the scene. It warns if the pictures were taken in mid-picture.
 - `scripts/scan_pal.py` — finds likely PAL-only code in a RAM dump or `.prg`.
 - `scripts/gaps.py` — lost frames and the spacing of calls, from a log of the music call. Compare with PAL.
 - `scripts/sheet.py` — whole-frame pictures tiled into sheets: overview or many consecutive frames (sheets need ffmpeg).

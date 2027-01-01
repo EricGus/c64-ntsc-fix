@@ -1,6 +1,6 @@
 # PAL-to-NTSC bug patterns
 
-Contents: 1 Lines that don't exist · 2 Hidden lines · 3 Timers · 4 Stable raster · 5 Per-line loops and cycle padding · 6 Side borders · 7 Sprites · 8 Frame overrun · 9 Races · 10 False raster match · 11 312-line arithmetic · 12 Long unrolled code · 13–18 see headings (15 also: what `$D011` does) · 19 Music pitch and speed · 20 FLI pictures · 21 Fast loaders · 22 Scene changes · 23 Samples timed by raster lines · 24 Rebuilding a line loop, work that no longer fits · 25 Parts packed in the demo's own format · 32 Faults in some runs only · 33 Preparing frames ahead · 34 Hidden addresses in moved code · 35 Sprite boxes at the picture's edges · 36 Music that overlaps itself · 37 Pauses and double buffers · 38 Drawing as an interruptible job · 39 Values kept inside code · 40 Gray block at a row's left · 41 Exact music positions · 42 Generated code: calculate ahead · 43 Sprite rows across the frame's end · 44 Next interrupt set after the music · **45 Which way when the work doesn't fit (start here for overruns)** · **46 Ready-made routines** · **47 Main program too slow: state changes while it draws** · 48 Speech from a timer interrupt · 49 One file for PAL and NTSC · **50 It works, but not as smoothly**
+Contents: 1 Lines that don't exist · 2 Hidden lines · 3 Timers · 4 Stable raster · 5 Per-line loops and cycle padding · 6 Side borders · 7 Sprites · 8 Frame overrun · 9 Races · 10 False raster match · 11 312-line arithmetic · 12 Long unrolled code · 13–18 see headings (15 also: what `$D011` does) · 19 Music pitch and speed · 20 FLI pictures · 21 Fast loaders · 22 Scene changes · 23 Samples timed by raster lines · 24 Rebuilding a line loop, work that no longer fits · 25 Parts packed in the demo's own format · 32 Faults in some runs only · 33 Preparing frames ahead · 34 Hidden addresses in moved code · 35 Sprite boxes at the picture's edges · 36 Music that overlaps itself · 37 Pauses and double buffers · 38 Drawing as an interruptible job · 39 Values kept inside code · 40 Gray block at a row's left · 41 Exact music positions · 42 Generated code: calculate ahead · 43 Sprite rows across the frame's end · 44 Next interrupt set after the music · **45 Which way when the work doesn't fit (start here for overruns)** · **46 Ready-made routines** · **47 Main program too slow: state changes while it draws** · 48 Speech from a timer interrupt · 49 One file for PAL and NTSC · **50 It works, but not as smoothly** · 51 Evenly spaced music · 52 The frame that stands still · 53 Calculate early · 54 Steps left out on purpose · 55 More than one copy · **56 Every frame against PAL** · 57 Source available · **58 Games: 50 steps in 60 frames** · 59 Presses at any moment
 
 Cycle numbers are for 65-cycle NTSC. Examples come from one real project; treat constants as starting points and measure.
 
@@ -224,7 +224,7 @@ Two separate faults. The SID runs from the system clock, so every note is 3.8% (
 - **Speed, simple way:** skip every 6th player call: 49.86 a second, 0.5% under PAL. The calls are then unevenly spaced, which some tunes betray: section 51. Put it inside the player, because parts often call the player directly instead of through the shared wrapper. A frame counter in the wrapper then still counts frames, and scenes that wait for it aren't affected.
 - **Speed, better way:** let a CIA timer call the player, latch `$5021` (20514 cycles: exactly five calls in six NTSC frames, so music and movement stay in step). For a tune alone `$4FB3` (20404 cycles = 50.12 Hz, measured) is closer to PAL's speed, or `$4FB3` / n for n calls a frame. The calls are then evenly spaced, which skipping can't do. It only suits programs with room for it: the call wanders through the frame, so it collides with raster interrupts unless they may interrupt it (`CLI` at its start) or run as NMIs. Good for title screens and music collections, and with the shared entry of section 51 also for demo scenes; risky only for effects that need every cycle.
 - **Sound at the right speed can still differ:** hard restart and fast arpeggios count in frames, which are shorter on NTSC. If a tune has weak or missing note starts after correction, compare the frames between gate-off and gate-on with PAL.
-- **Games:** skipping all game logic every 6th frame, music included, brings the whole game back to PAL speed; Metal Warrior 4 does this by its author's own design. Scrolling may look uneven, so ask the user which they prefer.
+- **Games:** skipping all game logic every 6th frame, music included, brings the whole game back to PAL speed (section 58 for how); Metal Warrior 4 does this by its author's own design. Scrolling may look uneven, so ask the user which they prefer.
 - **Which speed for which tune:** faded or cut at a scene change: 1 in 6. With an ending that must fit the scene: work out calls needed / seconds available, usually 1 in 8 or 9. Short jingles and openings timed to the picture: pitch only.
 - **Room for the skip code:** write four `LDA abs,X`-style copies to `$D415`–`$D418` as a loop (frees 13 bytes), or use the unused bytes between a player's per-voice variables (stride 7), or empty space at the end of the file. The counter byte must not lie in the code's path; one test crashed because of that.
 - **Samples:** their pitch comes from the timer. 126 cycles on PAL (latch `$7D`, two per line) become 130 on NTSC (latch `$81`), 11 cents from PAL. Search every part for the latch: after fixing the first sample player, two later samples stayed wrong for a whole version.
@@ -780,3 +780,45 @@ One source, two disks: a build switch (`NTSC=1`) with `!if` around the changes. 
 - Tables made by scripts (notes, raster lines, speeds) need the switch too.
 - Let the assembler check every memory limit. PAL code is often full to the byte, and an insertion can also be overwritten at run time.
 - Check for private paths in changed build scripts before offering the changes.
+
+## 58. Games: 50 steps in 60 frames
+
+Demos may run a little fast. A game may not: gravity, enemies and timers all follow the steps, so at 60 a second it is a harder game. `ntsc_check.py` reports "The game runs 20% too fast", from how often the program reads the joystick.
+
+**Find the wait.** Most games have one place where the main program waits for a frame counter that the interrupt raises. Let NTSC raise it in five frames of six and everything behind it runs at PAL speed. Leave the interrupts themselves alone; they draw.
+
+Two things PAL gave for free must be put back:
+
+- **Late steps must catch up.** A step that takes longer than a frame costs one frame on PAL. If the main program only asks "has the counter changed?", two changes during a long step count as one, and NTSC's shorter frames make that happen more often. Compare with the count already used, and go on at once while steps are owed. Cap the debt, or the game races after a load.
+- **Each step must still wait for the picture to end.** On PAL the counter moves in the last interrupt, and the step begins there. That interrupt isn't equally low on every screen. In one game it was line 250 on all screens but the level card, where it was line 202, above the ground that scrolls. Steps then moved the ground while it was being drawn: 74 torn frames in 12 seconds, and the user saw it at once. After the counter says go, also wait for line 251:
+
+```
+w	lda $d012
+	cmp #200
+	bcc go		; already in the upper part of the next frame: the step is late, don't lose more
+	cmp #251
+	bcc w
+go
+```
+
+Lines 256-262 read as 0-6 and count as "go", which is right.
+
+**Compare play with play.** Event times (explosion, landing, level end) should agree with PAL within a few hundredths of a second. Two runs never press at the same moment, so things that depend on that, such as the position of the stars, differ without being wrong: judge the rest with `--box`.
+
+**Cartridges and big games load a tune per screen.** If there is no room for corrected copies, convert the note table in memory right after each load. Do the conversion once per load, not once per program, and look for a second loader: in one game the map had its own.
+
+## 59. A press can come at any moment
+
+A screen that ends by a button press ends anywhere in the frame. Three instructions that are harmless nearly always can fail in the rest:
+
+```
+	jsr sprites_off
+	jsr silence
+	sei		; too late: an interrupt above may have switched the sprites on again
+```
+
+The leftover sprite stood on the next screen in 1 of 24 tries on NTSC `newntsc`, and never in 24 on PAL. The fault was in the original all along; PAL's rhythm hides it.
+
+**Fix.** Same bytes in another order: `SEI` first. Search for every copy of the sequence (this game had four, one per ROM bank).
+
+**Find it.** Leave each screen at 20 to 40 different moments and check what should be off (`$D015`, the SID's volume, the interrupt vector) in the next one. Do it within one run: enter the screen, press, check, go back, and wait an uneven time (1.37 frames more each round) before the next press: many short VICE runs are slow, and can crash VICE. Take the same number of tries on PAL, or you can't tell whose fault it is.

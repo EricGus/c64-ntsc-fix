@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """everyframe.py : take EVERY displayed frame of a scene on PAL and NTSC, and check that each NTSC frame is some PAL frame.
 
-  everyframe.py cap MODEL DISK|PRG OUT.zip START FRAME COUNT [--after MCYCLES] [--limit MCYCLES] [--border N] [--poke ADDR=VAL,...]
+  everyframe.py cap MODEL DISK|PRG OUT.zip START FRAME COUNT [--after MCYCLES] [--limit MCYCLES] [--border N] [--poke ADDR=VAL,...] [--press KEY@SECONDS,...]
         Runs VICE. From the first time START runs, takes a picture each time FRAME runs, COUNT times, with the zero page.
         START, FRAME: addresses (hex). FRAME must run once per frame, below the part to be judged: the interrupt in the lower
-        border. --after: ignore START before that time; needed if another part has other code at the same address.
+        border, or the first one above the picture (then each picture is the frame before). It warns if the beam was inside the
+        picture. --after: ignore START before that time; needed if another part has other code at the same address.
+        --press: keys as in ntsc_check.py (RETURN@16,FIRE@24); START counts only after the last of them.
   everyframe.py cmp PAL.zip[,PAL2.zip] NTSC.zip [--step LO[,HI]] [--window N] [--box X,Y,W,H] [--ok PIXELS] [--ignore COLORS]
         If a fix keeps PAL's steps (50 updates in 60 frames), every NTSC frame must equal a PAL frame near the same step.
         --step: zero-page address(es) of a counter that goes up once per step; without it, frames are paired by order (5 in 6).
@@ -30,44 +32,50 @@ def cap(o):
             try: s = socket.create_connection(('127.0.0.1', port), 2); break
             except OSError: time.sleep(.2)
         else: sys.exit('VICE did not start')
-        time.sleep(2); s.settimeout(300); rid = [0]; f = s.makefile('rb')
-        def msg():
-            h = f.read(12)
-            if len(h) < 12: raise EOFError
-            size, kind, err, r = struct.unpack('<xxIBBI', h); return kind, err, r, f.read(size)
-        def cmd(k, body=b''):
-            rid[0] += 1; s.sendall(struct.pack('<BBIIB', 2, 2, len(body), rid[0], k) + body)
-            while True:
-                _, err, r, b = msg()
-                if r == rid[0]:
-                    if err: raise RuntimeError('VICE refused command $%02X' % k)
-                    return b
+        time.sleep(2); s.settimeout(300); v = n.Vice.__new__(n.Vice); v.c = s; v.buf = bytearray(); v.rid = 0; v.jammed = v.stopped = False; cmd = v.cmd
         stop = lambda a: cmd(0x12, struct.pack('<HHBBBB', a, a, 1, 1, 4, 0))[:4]
         def go():
-            cmd(0xaa)
-            while msg()[0] != 0x62: pass
+            v.stopped = False; cmd(0xaa)
+            while not v.stopped: v.poll()
+        def line(): q = cmd(0x31, b'\0'); return next((q[i + 2] | q[i + 3] << 8 for i in range(2, len(q) - 3, 4) if q[i + 1] == 0x35), None)
         clock = lambda: struct.unpack_from('<Q', cmd(0x86, struct.pack('<BI', 0, 1)), 4 + 35)[0]
         try:
+            for t, k in o.press:
+                while clock() < t * hz: cmd(0xaa); time.sleep(.002)
+                if not n.press(v, k, hz): print('%s at %g s: nothing read it' % (k, t))
             cp = stop(o.start); go()
             while clock() < o.after * 1e6: go()
             cmd(0x13, cp)
             for a, v in o.poke: cmd(2, struct.pack('<BHHBHB', 0, a, a, 0, 0, v))
-            first = clock(); stop(o.frame); meta = dict(model=o.model, first=first, border=o.border)
+            first = clock(); stop(o.frame); meta = dict(model=o.model, first=first, border=o.border); at = []
             with zipfile.ZipFile(o.out, 'w', zipfile.ZIP_DEFLATED, compresslevel=1) as z:
                 got = 0
                 try:
                     for i in range(o.count):
-                        go(); b = cmd(0x84, b'\1\0'); k = struct.unpack_from('<I', b)[0]; W, H, ox, oy, iw, ih, _ = struct.unpack_from('<HHHHHHB', b, 4); a = b[-W * H:]; B = o.border
+                        go(); at.append(line()); b = cmd(0x84, b'\1\0'); k = struct.unpack_from('<I', b)[0]; W, H, ox, oy, iw, ih, _ = struct.unpack_from('<HHHHHHB', b, 4); a = b[-W * H:]; B = o.border
                         z.writestr('%05d' % i, b''.join(a[y % H * W + ox - B:y % H * W + ox + iw + B] for y in range(oy - B, oy + ih + B)) + cmd(1, struct.pack('<BHHBH', 0, 0, 255, 0, 0))[2:258]); got += 1
                         meta.update(w=iw + 2 * B, h=ih + 2 * B)
                 except EOFError: pass
-                z.writestr('meta', json.dumps(meta))
+                z.writestr('meta', json.dumps(dict(meta, at=at)))
         except EOFError: sys.exit('VICE ended before $%04X ran (after %g million cycles). Raise --limit?' % (o.start, o.after))
-        print('%s: %d frames from %.2f million cycles on' % (o.out, got, first / 1e6)); return got < o.count
+        print('%s: %d frames from %.2f million cycles on' % (o.out, got, first / 1e6))
+        mid = [x for x in at if x is not None and 51 < x < 251]                    # the lines above are from this frame, those below from the one before
+        if len(mid) > .02 * len(at): print('WARNING: %d of these pictures were taken while the beam was inside the picture (lines %d-%d), so they mix two frames and show tears that nobody sees.\n'
+            '  Use an address that runs below line 250, or the first interrupt of the frame, above the picture: that gives the whole frame before it.' % (len(mid), min(mid), max(mid)))
+        return got < o.count
     finally:
         try: os.killpg(p.pid, 9)                                            # x64sc can be a script that starts the real program
         except OSError: pass
         p.wait(); shutil.rmtree(d, ignore_errors=True)
+
+def presses(x):
+    L = []
+    for q in x.split(','):
+        k, _, t = q.upper().partition('@')
+        try: L.append((float(t), k))
+        except ValueError: raise argparse.ArgumentTypeError('not understood: ' + q)
+        if k not in n.JOY and k not in n.KEYS: raise argparse.ArgumentTypeError('unknown key: ' + k)
+    return sorted(L)
 
 class Film:
     def __init__(s, path, box=None, ignore=()):
@@ -150,7 +158,7 @@ def pic(o):
 if __name__ == '__main__':
     A = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); S = A.add_subparsers(dest='do', required=True); hx = lambda x: int(x.lstrip('$'), 16)
     c = S.add_parser('cap'); c.add_argument('model', choices=list(n.MACHINES)); c.add_argument('disk'); c.add_argument('out'); c.add_argument('start', type=hx); c.add_argument('frame', type=hx); c.add_argument('count', type=int)
-    c.add_argument('--after', type=float, default=0); c.add_argument('--limit', type=float, default=700); c.add_argument('--border', type=int, default=20); c.add_argument('--poke', type=lambda x: [tuple(hx(v) for v in q.split('=')) for q in x.split(',')], default=[])
+    c.add_argument('--after', type=float, default=0); c.add_argument('--limit', type=float, default=700); c.add_argument('--border', type=int, default=20); c.add_argument('--press', type=presses, default=[]); c.add_argument('--poke', type=lambda x: [tuple(hx(v) for v in q.split('=')) for q in x.split(',')], default=[])
     for name in ('cmp', 'pic'):
         c = S.add_parser(name); c.add_argument('pal'); c.add_argument('ntsc')
         if name == 'pic': c.add_argument('out'); c.add_argument('frames', type=int, nargs='+')

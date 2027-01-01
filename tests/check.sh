@@ -198,6 +198,32 @@ pic=lambda o,bad=None:(w,8,b''.join(bytes(w) if y==bad else tex[y][o:o+w] for y 
 if m.steps([pic(o) for o in (20,20,22,23)],0,8)!=[0,-2,-1]: print('steps',m.steps([pic(o) for o in (20,20,22,23)],0,8)); sys.exit(1)
 if m.flashes([pic(20),pic(20,3),pic(20),pic(20)])!=[(1,3)] or m.flashes([pic(20),pic(22),pic(24)]): print('flashes'); sys.exit(1)
 P
+# games: how often the joystick is read, and presses that did nothing
+python3 -B - <<'P' || fail "ntsc_check.py: steps, press"
+import sys; sys.path.insert(0,'scripts'); import ntsc_check as n
+n.context=lambda *a:''
+def mach(k,rate,port=0xdc00,press=()):
+    hz=(985248,1022727)[k]; W=[]
+    for t in range(40):
+        code={0x1000+i:b'\xea' for i in range(100)}
+        if t>=10: code.update({0x2000+i:b'\xea' for i in range(50)})
+        W.append(dict(clk=t*hz+99000,code=code,polls={(port,0x4a00):[int(t*hz+i*hz/rate)+d for i in range(6) for d in (0,40)]},keys=True))   # two reads per look
+    return dict(win=W,end=40*hz,hz=hz,lines=(312,263)[k],cpl=(63,65)[k],phase=0,press=list(press))
+def steps(p,q,port=0xdc00): r=n.Report(mach(0,p,port),mach(1,q,port),([],[])); n.check_steps(r); return [(i['severity'],i['title']) for i in r.items.values()],len(r.good)
+if steps(50.1,59.8)!=([(1,'The game runs 19% too fast')],0) or steps(50.1,49.9)!=([],1) or steps(50.1,59.8,0xdc01)[0][0][0]!=2 or 'slowly' not in steps(50.1,40)[0][0][1]: print(steps(50.1,59.8),steps(50.1,49.9),steps(50.1,40)); sys.exit(1)
+r=n.Report(mach(0,50,press=[(9.5,'FIRE',3),(20.5,'F7',4),(30.5,'FIRE1',0)]),mach(1,50),([],[])); n.check_press(r)
+if [x.split()[0] for x in r.dead]!=['F7','FIRE1'] or 'nothing read' not in r.dead[1]: print(r.dead); sys.exit(1)
+P
+# a tune that is 33 cents low on PAL: corrected it must pass, uncorrected it must be found
+python3 -B - <<'P' || fail "ntsc_check.py: odd tuning"
+import sys,zlib; sys.path.insert(0,'scripts'); import ntsc_check as n
+def mach(k,factor):
+    m=bytearray(65536); f=[round(factor*440*2**((i-57-.33)/12)*16777216/985248) for i in range(95)]; m[0x1800:0x185f]=bytes(x>>8 for x in f); m[0x185f:0x18be]=bytes(x&255 for x in f)
+    w=dict(clk=9*10**6,ram=zlib.compress(bytes(m)),code={0x1000:b'\x8d\x01\xd4'},tab=set(range(0x1830,0x1860)),stores=[(0,0x1000,b'\x8d\x01\xd4',0xd401,f[40]>>8)])
+    return dict(win=[w],ev=[],end=6*10**7,hz=(985248,1022727)[k],lines=(312,263)[k],cpl=(63,65)[k],phase=0,model=('c64','ntsc')[k])
+def got(x): r=n.Report(mach(0,1),mach(1,x),([],[])); r.fixed=True; r.path=[]; n.check_music(r,None); return [i['title'] for i in r.items.values()]
+if got(.96335) or got(1)!=['Music is tuned for PAL']: print(got(.96335),got(1)); sys.exit(1)
+P
 # the size comparison: a disk against itself, and against one that has lost its lower part
 if (( $+commands[ffmpeg] )); then T=$(mktemp -d); python3 -B - $T <<'P'
 import sys,zlib,struct

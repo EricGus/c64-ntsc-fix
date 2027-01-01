@@ -54,6 +54,18 @@ New routines need memory that stays free while the program runs. The stack page 
 - Moved code that something else modifies. A scene turned its music off by rewriting the `JSR` opcode at a fixed address; after moving that `JSR` the write hit another instruction and the demo hung one scene later. Before moving or replacing bytes, search the file *and* the files before and after it for stores to those addresses, and dump the place at different times.
 - Fixed one copy of a routine. Demos reuse multiplexers and wipes, with other addresses and zero page. After each fix, search all files for the byte pattern with the addresses left open.
 
+## Cartridges
+
+A `.crt` is easier than a disk: nothing is packed by a loader, and every byte has a fixed place.
+
+- **Format.** After the header (its length is at `$10`, big-endian) come blocks that start with `CHIP`: block length (4 bytes), type, bank, start address, size (2 bytes each), all big-endian, then the data from byte 16 on. Write one function "set byte at (bank, address)" and make every change through it. The same address exists in every bank, so always name both. Have it check the old byte.
+- **Installer.** Find a run of `$FF` in the bank that starts the game, and call it from the last jump before the game begins. It asks for the last raster line and returns at once on PAL, so PAL runs the original code.
+- **If the game copies itself to RAM,** the installer can patch the RAM copy on NTSC only, and ROM changes stay small. Code that runs in ROM needs a change in its bank, which PAL gets too: keep those to harmless ones, such as a changed order.
+- **A resident helper** needs RAM that no bank switch hides. `$0334-$03FF`, the tape buffer, was free in a game that never touches the tape. Trace stores there over a whole play on both machines, and let the assembler check the end.
+- **Jumping between banks:** the helper runs with whatever bank is switched in. Keep everything it needs in RAM.
+- **Test the original first on NTSC.** A protection or splash screen may be what stops, not the game.
+- **Patch only.** A commercial cartridge isn't yours to hand out. Set `include_fixed` to false, check the patch's size, and ask the user before anything is published.
+
 ## Repacking for a streaming loader
 
 Only needed for route 4. Decode every file with your own unpacker and compare with RAM dumps before writing anything. Then:

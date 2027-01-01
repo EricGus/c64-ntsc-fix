@@ -8,7 +8,8 @@ It runs the program in VICE as a PAL and as an NTSC C64, compares what the code 
 
   --seconds N     how much of the program to run, in C64 seconds (default 120)
   --labels FILE   label file of your assembler (VICE format, or lines like  name = $c000); names then appear in the report
-  --press LIST    keys to press and when, in seconds:  SPACE@12,D@20,FIRE@30  (FIRE = both joysticks; also RETURN, F1 ...)
+  --press LIST    keys to press and when, in seconds:  SPACE@12,D@20,FIRE@30  (also RETURN, F1 ...; joystick in port 2:
+                  FIRE JOYUP JOYDOWN JOYLEFT JOYRIGHT; in port 1: FIRE1 JOYUP1 ...)
   --disk LIST     disks to put into the drive and when:  side2.d64@150,side3.d64@400  (seconds; after the program has asked)
   --pal FILE      to check a finished fix: this original runs as PAL, PROGRAM as NTSC. --pal-disk LIST: its other disks
   --quick         skip the second run, which finds code that runs only on NTSC (half the time)
@@ -150,7 +151,7 @@ HEADRE = re.compile(r'^#(\d+) \(Trace +(\w+) (\w+)\) +(\d+)/\$\w+, +(\d+)/')
 
 def window(raw, ram, rom):
     """boil one history dump down to what the checks need"""
-    code = {}; stores = []; ptr = []; reads = []; jam = None; tab = set(); keys = False; bus = 0; timer = set(); first = last = None; prev = None; pend = None
+    code = {}; stores = []; ptr = []; reads = []; jam = None; tab = set(); polls = collections.defaultdict(list); keys = False; bus = 0; timer = set(); first = last = None; prev = None; pend = None
     for pc, a, x, y, sp, fl, p0, p1, clk, b in HIST.iter_unpack(raw):
         if clk == 0: continue
         if first is None: first = clk
@@ -169,6 +170,7 @@ def window(raw, ram, rom):
         elif m == 'aby': ad += y
         ad &= 0xffff
         if ad in (0xdc00, 0xdc01) and op not in STORES or op == 0x20 and ad == 0xffe4: keys = True
+        if ad in (0xdc00, 0xdc01) and op not in STORES and p1 & 3 and p1 & 4: polls[ad, pc].append(clk)
         if ad == 0xdd00 and op not in STORES: bus += 1
         if ad in (0xdc04, 0xdc05, 0xdc06, 0xdc07, 0xdd04, 0xdd05, 0xdd06, 0xdd07) and op not in STORES: timer.add(ad)
         if op in STORES:
@@ -181,7 +183,7 @@ def window(raw, ram, rom):
             else: reads.append(pend)
         elif m in ('abx', 'aby') and N[op] in ('LDA', 'LDX', 'LDY', 'ADC', 'SBC', 'LAX'): tab.add(ad)
         prev = b
-    return dict(first=first, last=last, code=code, stores=stores, ptr=ptr, reads=[tuple(r) for r in reads], tab=tab, keys=keys, bus=bus, timer=timer, jam=jam)
+    return dict(first=first, last=last, code=code, stores=stores, ptr=ptr, reads=[tuple(r) for r in reads], tab=tab, keys=keys, polls=dict(polls), bus=bus, timer=timer, jam=jam)
 
 def work(job):
     """run one machine; returns everything the comparison needs"""
@@ -221,7 +223,7 @@ def when(R, t):
     return (min(good)[2], len(C[min(good)[2]])) if good and not min(good)[0] else None
 
 def drive(v, model, seconds, fire):
-    lines, cpl, hz = MACHINES[model]; W = []; rom = None; clk = 0; step = max(1.0, seconds / 110) * hz; fire = sorted([(t, k, None) for t, k in fire] + [(t, None, d) for t, d in v.disks], key=lambda x: x[0]); pace = 25e6
+    lines, cpl, hz = MACHINES[model]; W = []; rom = None; clk = 0; step = max(1.0, seconds / 110) * hz; fire = sorted([(t, k, None) for t, k in fire] + [(t, None, d) for t, d in v.disks], key=lambda x: x[0]); pressed = []; pace = 25e6
     rom = v.mem(0, 0xffff, 2)
     try:
         while True:
@@ -238,7 +240,8 @@ def drive(v, model, seconds, fire):
             else: v.cmd(0xaa); t = time.time() if not clk else t
             if fire and now > fire[0][0] * hz:
                 _, key, disk = fire.pop(0)
-                press(v, key, hz) if key else v.swap(disk)
+                if key: pressed.append((round(now / hz, 1), key, press(v, key, hz)))
+                else: v.swap(disk)
             wait = (clk + step - now) / pace
             time.sleep(min(.5, max(.01, (fire[0][0] * hz - now) / pace / 2 if fire and fire[0][0] * hz < clk + step else wait)))
     except (EOFError, ConnectionError, BrokenPipeError): pass
@@ -251,33 +254,31 @@ def drive(v, model, seconds, fire):
     if clk < v.cycles * .8 and W[-1]['jam'] is None: raise RuntimeError('VICE ended early, at %.0f of %.0f seconds' % (clk / hz, seconds))
     ph = 0
     for e in ev[:1]: ph = (e[1] * cpl + e[2] - e[0]) % (lines * cpl)
-    return dict(model=model, lines=lines, cpl=cpl, hz=hz, phase=ph, ev=ev, win=W, end=clk, detects=sees)
+    return dict(model=model, lines=lines, cpl=cpl, hz=hz, phase=ph, ev=ev, win=W, end=clk, detects=sees, press=pressed)
 
 KEYS = {k: (r, c) for r, row in enumerate(('DEL RETURN RIGHT F7 F1 F3 F5 DOWN', '3 W A 4 Z S E SHIFT', '5 R D 6 C F T X', '7 Y G 8 B H U V', '9 I J 0 M K O N',
     '+ P L - . : @ COMMA', 'POUND * ; HOME RSHIFT = UP /', '1 LEFTARROW CTRL 2 SPACE CBM Q STOP')) for c, k in enumerate(row.split())}
+JOY = {k + e: (a, b) for k, b in (('FIRE', 4), ('JOYUP', 0), ('JOYDOWN', 1), ('JOYLEFT', 2), ('JOYRIGHT', 3)) for e, a in (('', 0xdc00), ('1', 0xdc01))}
 def press(v, key, hz):
-    """hold a key for 0.15 seconds. VICE's monitor can only fill the KERNAL's keyboard buffer, which many programs never look at,
-    so stop at every read of the keyboard port and change what the program gets to see"""
+    """hold a key or a joystick switch for 0.15 seconds; returns how often the program saw it. VICE's monitor can only fill the KERNAL's keyboard buffer,
+    which many programs never look at, and its simulated joystick also pulls the unused lines low, which games that compare the whole byte don't take for a
+    joystick. So stop at every read of the port and change what the program gets to see"""
     now = lambda: struct.unpack_from('<Q', v.cmd(0x86, struct.pack('<BI', 0, 1)), 4 + 35)[0]
-    if key == 'FIRE':
-        for on in (16, 0):
-            for port in (0, 1): v.cmd(0xa2, struct.pack('<HH', port, on))
-            t = now()
-            while on and now() < t + .15 * hz: v.cmd(0xaa); time.sleep(.002)
-        return
-    row, col = KEYS[key]; cp = struct.unpack_from('<I', v.cmd(0x12, struct.pack('<HHBBBBB', 0xdc01, 0xdc01, 1, 1, 1, 0, 0)))[0]; start = now(); quiet = 0
+    port, col = JOY[key] if key in JOY else (0xdc01, KEYS[key][1]); row = None if key in JOY else KEYS[key][0]; seen = 0
+    cp = struct.unpack_from('<I', v.cmd(0x12, struct.pack('<HHBBBBB', port, port, 1, 1, 1, 0, 0)))[0]; start = now(); quiet = 0
     while quiet < 20:
         v.stopped = False; v.cmd(0xaa); t = time.time()
         while not v.stopped and time.time() - t < .02: v.poll()
         if not v.stopped: quiet += 1
         h = v.cmd(0x86, struct.pack('<BI', 0, 1)); pc, a, x, y, sp, fl, p0, p1, clk, b = HIST.unpack_from(h, 4)
         if clk > start + .15 * hz: break
-        n = N[b[0]]; reg = {'LDA': 0, 'AND': 0, 'LAX': 0, 'LDX': 1, 'LDY': 2}.get(n)
-        if not v.stopped or reg is None or MODE[b[0]] != 'abs' or b[1:3] != b'\x01\xdc' or v.mem(0xdc00, 0xdc00)[0] >> row & 1: continue
-        q = v.cmd(0x31, b'\0'); R = {q[i + 1]: q[i + 2] | q[i + 3] << 8 for i in range(2, 2 + 4 * 8, 4)}
-        val = R[reg] & ~(1 << col); f = R[5] & 0x7d | val & 0x80 | (0 if val else 2)
+        n = N[b[0]]; reg = {'LDA': 0, 'AND': 0, 'LAX': 0, 'LDX': 1, 'LDY': 2, 'BIT': 0}.get(n)
+        if not v.stopped or reg is None or MODE[b[0]] != 'abs' or b[1:3] != struct.pack('<H', port) or row is not None and v.mem(0xdc00, 0xdc00)[0] >> row & 1: continue
+        q = v.cmd(0x31, b'\0'); R = {q[i + 1]: q[i + 2] | q[i + 3] << 8 for i in range(2, 2 + 4 * 8, 4)}; seen += 1
+        if n == 'BIT': val = R[0]; f = R[5] & 0xfd | (0 if val & v.mem(port, port)[0] & ~(1 << col) else 2)
+        else: val = R[reg] & ~(1 << col); f = R[5] & 0x7d | val & 0x80 | (0 if val else 2)
         v.cmd(0x32, struct.pack('<BHBBHBBH', 0, 2, 3, reg, val, 3, 5, f))
-    v.cmd(0x13, struct.pack('<I', cp))
+    v.cmd(0x13, struct.pack('<I', cp)); return seen
 
 def parse(path, rom):
     """the log of writes to the watched registers: (clock, line, cycle, pc, bytes, address, value, SP)"""
@@ -453,10 +454,12 @@ def check_lines(rep, path, stop):
 def check_waits(rep, stop):
     P, Q = rep.pal, rep.nt; L = Q['lines']; long = set(); hang = rep.items.get(('hang', next((k[1] for k in rep.items if k[0] == 'hang'), None)))
     for w in P['win']: long |= {pc for pc, x in loops(w).items() if x[1] > 312 * 63}
+    goes = max([w['first'] for w in Q['win'] if w['code']] or [0]) if not stop else 0
     for w in Q['win']:
         for pc, (n, best, ends, _) in loops(w).items():
             if pc not in long and not (hang and hang['pc'] and abs(hang['pc'] - pc) < 24) and best > L * Q['cpl'] * 1.05:
-                rep.add(0, 'wait', pc, 'Endless or very long wait for a raster line', 'On NTSC this loop ran for more than a whole frame without finding its line.',
+                once = goes > w['clk'] + 3 * Q['hz'] and sum(pc in x['code'] for x in Q['win']) == 1    # it got out again and never came back
+                rep.add(2 if once else 0, 'wait', pc, 'Long wait for a raster line, once' if once else 'Endless or very long wait for a raster line', 'On NTSC this loop ran for more than a whole frame without finding its line.' + (' The program went on afterward; some programs test the machine this way.' if once else ''),
                     'Wait for a line below 263, and make sure no interrupt hides the few lines it accepts.', w['clk'] / Q['hz'], code(w, pc))
     per = collections.defaultdict(list)
     for w in P['win']:
@@ -660,7 +663,11 @@ def grid(F, clk):
     return math.atan2(y, x) * 50 / math.pi, math.hypot(x, y) / len(F)
 
 def check_music(rep, stop):
-    P, Q = rep.pal, rep.nt; done = set(); tuned = {}
+    P, Q = rep.pal, rep.nt; done = set(); tuned = {}; heard = {}; same = lambda x, y: abs((x - y + 50) % 100 - 50) < 8
+    if getattr(rep, 'fixed', False):                                        # a tune need not be tuned to 440 Hz: does it sound as on PAL?
+        for w in P['win']:
+            if any(0xd400 <= s[3] <= 0xd418 for s in w['stores']):
+                for h, st, f in note_tables(zlib.decompress(w['ram']), w['tab']): heard.setdefault((h, tuple(f)), off(f, P['hz']))
     for R, w in [(Q, w) for w in Q['win']] + ([(P, w) for w in P['win'] if w['clk'] > stop[0]] if stop else []):
         if not any(0xd400 <= s[3] <= 0xd418 for s in w['stores']): continue
         key = frozenset(s[1] >> 8 for s in w['stores'] if 0xd400 <= s[3] <= 0xd401 or s[3] in (0xd407, 0xd408, 0xd40e, 0xd40f))
@@ -670,6 +677,9 @@ def check_music(rep, stop):
         done.add(sig); done.add(key)
         for h, st, f in note_tables(ram, w['tab']):
             a, b = off(f, P['hz']), off(f, Q['hz'])
+            old = [(x, g) for (k, g), x in heard.items() if abs(k - h) < 24 * st]
+            if any(g == tuple(f) for _, g in old) and abs(b) >= 12: a = 0    # the original's own table, whatever it is tuned to
+            elif any(same(x, b) for x, _ in old): a, b = 99, 0
             tuned.setdefault((h, tuple(f)), ('pal' if abs(a) < 12 else 'ntsc' if abs(b) < 12 else '?', w['clk'] / R['hz']))
     pools = {}
     for R, w in [(Q, w) for w in Q['win']] + ([(P, w) for w in P['win'] if w['clk'] > stop[0]] if stop else []):
@@ -835,7 +845,7 @@ def check_bursts(rep):
         t = k * Q['hz'] / 4; n = mq - rate(b, Q, t)
         if n < 4 or n > .6 * mq: continue
         u = mapped_back(rep.path, t)
-        if min(rate(a, P, u + d * P['hz'] / 4) for d in range(-12, 13)) <= mp - 3: continue                     # PAL has a gap there too
+        if min(rate(a, P, x + d * P['hz'] / 4) for x in ((u, t * P['hz'] / Q['hz']) if P.get('press') else (u,)) for d in range(-12, 13)) <= mp - 3: continue                     # PAL has a gap there too
         if found and t - found[-1][1] < 2 * Q['hz']: found[-1][1] = t; found[-1][2] = max(n, found[-1][2])
         else: found.append([t, t, n])
     for t, _, n in found[:4]:
@@ -1004,6 +1014,38 @@ def check_only(rep, a, b):
     rep.add(2, 'only', G[0][0], 'Code that runs only on NTSC', 'PAL never came here, although it got at least as far in the program: %s%s. Often this is what the program does when it is too late: work that did not finish in time.' % (text, ' and %d more places' % (len(G) - 6) if len(G) > 6 else ''),
         'Look at the branch just before it: what does it test? If it asks whether some work is done, the work is too long for NTSC frames. Then check what the program goes on to change while that work is still running.')
 
+def check_steps(rep):
+    """how often a game looks at the joystick is how often it takes a step. 60 times a second instead of 50: it plays 20 % faster"""
+    P, Q = rep.pal, rep.nt
+    def rate(R):
+        """(port, address) of the read: (looks per second, share of the windows in which it ran in a steady rhythm of 1 to 4 frames)"""
+        G = collections.defaultdict(list); W = collections.Counter(); fr = R['lines'] * R['cpl']
+        for w in R['win']:
+            for k, t in w.get('polls', {}).items():
+                u = [x for i, x in enumerate(t) if not i or x - t[i - 1] > 2000]       # a scan of the keyboard reads several times: one look
+                g = [y - x for x, y in zip(u, u[1:])]
+                if len(g) >= 2 and all(.5 * fr < x < 4.5 * fr for x in g): G[k] += g; W[k] += 1
+        return {k: (len(g) * R['hz'] / sum(g), W[k] / len(R['win'])) for k, g in G.items() if W[k] >= 8}
+    a, b = rate(P), rate(Q); L = [(k[0], -b[k][1], k[1], a[k][0], b[k][0]) for k in b if k in a and min(a[k][1], b[k][1]) > (.15 if k[0] == 0xdc00 else .4)]
+    if not L: return
+    port, _, pc, p, q = min(L); first = next(w['clk'] for w in Q['win'] if (port, pc) in w['polls']) / Q['hz']
+    if 1.1 < q / p < 1.3:
+        rep.add(1 if port == 0xdc00 else 2, 'steps', pc, 'The game runs %d%% too fast' % round(100 * (q / p - 1)) if port == 0xdc00 else 'Steps run %d%% faster than on PAL' % round(100 * (q / p - 1)),
+            'The program looks at the %s %.0f times a second on PAL and %.0f on NTSC, so it takes that many more steps: everything that moves is faster, gravity included, and a game gets harder. If it only waits for somebody to press something here, this does not matter.' % ('joystick' if port == 0xdc00 else 'keyboard or joystick', p, q),
+            'Let the program take 50 steps in 60 frames: count frames in the interrupt, leave out every sixth, and let the main program wait for that count. The wait must also last until the picture is finished, as on PAL.', first, context(Q, first * Q['hz'], pc))
+    elif q / p < .9: rep.add(1, 'steps', pc, 'The game runs %d%% too slowly' % round(100 * (1 - q / p)), 'The program looks at the joystick or keyboard %.0f times a second on PAL and only %.0f on NTSC: it takes fewer steps.' % (p, q), 'One step probably takes longer than an NTSC frame (17095 cycles, PAL has 19656). Steps that come late have to catch up in the next frames.', first)
+    elif .96 < q / p < 1.045: rep.good.append('The program takes its steps at the PAL speed (it reads the joystick or keyboard %.0f times a second on both).' % q)
+
+def check_press(rep):
+    """a press that nothing looked at, or that changed next to nothing: then the report covers less than it seems"""
+    rep.dead = []
+    for R in (rep.pal, rep.nt):
+        for t, k, seen in R.get('press', ()):
+            t0 = t * R['hz']; where = '%s at %g s (%s)' % (k, t, 'PAL' if R is rep.pal else 'NTSC')
+            if not seen: rep.dead.append(where + ': nothing read it'); continue
+            a = set().union(*(w['code'] for w in R['win'] if t0 - 3 * R['hz'] < w['clk'] <= t0 + .05 * R['hz'])); b = [set(w['code']) for w in R['win'] if t0 + .6 * R['hz'] < w['clk'] < t0 + 4 * R['hz']]
+            if a and len(b) > 1 and max(len(x - a) / max(1, len(x)) for x in b) < .035: rep.dead.append(where + ': read, but hardly any new code ran afterward')
+
 def check_detect(rep):
     D = rep.nt['detects'] | rep.pal['detects']
     if D: rep.good.append('It reads $02A6 (%s), so it seems to look at the machine type. That byte is only right if nothing has overwritten it since the start; measuring the last raster line is safer.' % ', '.join(rep.name(a) for a in sorted(D)[:3]))
@@ -1019,7 +1061,7 @@ def check_idle(rep, a):
 def examine(P, Q, labels, fixed=False):
     rep = Report(P, Q, labels); rep.fixed = fixed; a, b, path = align(P, Q); rep.path = path; stop = check_progress(rep, a, b, path)
     check_lines(rep, path, stop); check_waits(rep, stop); check_timers(rep, stop); check_line_loops(rep, stop); check_steady(rep); check_frames(rep)
-    check_music(rep, stop); check_blank(rep, path, stop); check_sprites(rep); check_pointers(rep); check_vector(rep); check_drift(rep); check_bursts(rep); check_flutter(rep); check_loader(rep); check_pace(rep); check_late(rep); check_badlines(rep); check_slide(rep); check_detect(rep); check_idle(rep, a)
+    check_music(rep, stop); check_blank(rep, path, stop); check_sprites(rep); check_pointers(rep); check_vector(rep); check_drift(rep); check_bursts(rep); check_flutter(rep); check_loader(rep); check_pace(rep); check_late(rep); check_badlines(rep); check_slide(rep); check_detect(rep); check_idle(rep, a); check_steps(rep); check_press(rep)
     rep.stop = stop
     rep.sort()
     return rep
@@ -1065,7 +1107,7 @@ def write_html(rep, prog, seconds, path):
 
 def limits(rep, seconds):
     j = rep.pal['win'][-1]['jam']
-    return (['On PAL the program crashed after %.0f seconds (at %s), so nothing after that was compared. If it was made for NTSC only, that is no surprise.' % (rep.pal['end'] / rep.pal['hz'], rep.name(j))] if j is not None else []) + ([rep.idle] if rep.idle else []) + [LIMITS[0] % ('%g' % seconds, ', and nothing after the point where NTSC stops could be compared' if rep.stop else '')] + LIMITS[1:]
+    return (['On PAL the program crashed after %.0f seconds (at %s), so nothing after that was compared. If it was made for NTSC only, that is no surprise.' % (rep.pal['end'] / rep.pal['hz'], rep.name(j))] if j is not None else []) + ([rep.idle] if rep.idle else []) + (['These presses changed little or nothing, so parts of the program may be missing here: %s. Look at the pictures, and try another key or moment.' % '; '.join(rep.dead)] if getattr(rep, 'dead', None) else []) + [LIMITS[0] % ('%g' % seconds, ', and nothing after the point where NTSC stops could be compared' if rep.stop else '')] + LIMITS[1:]
 
 def load_labels(path):
     d = {}
@@ -1088,7 +1130,7 @@ def main():
     exe = find_vice(a.vice); labels = load_labels(a.labels); fire = []; t0 = time.time()
     for x in filter(None, a.press.upper().replace(' ', '').split(',')):
         k, _, t = x.partition('@')
-        if k != 'FIRE' and k not in KEYS or not re.match(r'^[\d.]+$', t): print('--press: not understood: %s (example: SPACE@12,FIRE@30)' % x, file=sys.stderr); return 2
+        if k not in JOY and k not in KEYS or not re.match(r'^[\d.]+$', t): print('--press: not understood: %s (example: SPACE@12,FIRE@30)' % x, file=sys.stderr); return 2
         fire.append((float(t), k))
     disks = {}
     for opt, t in (('--disk', a.disk), ('--pal-disk', a.pal_disk or a.disk)):
